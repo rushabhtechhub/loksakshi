@@ -1,0 +1,16 @@
+dist/
+src/old.html
+
+# Local dependencies, build output and Cloudflare state
+node_modules/
+.wrangler/
+bundled/
+
+# Authentication and local secret files - NEVER commit actual credentials
+.env*
+!.env.production.example
+.dev.vars*
+!.dev.vars.example
+secrets.json
+*.pem
+*.key
