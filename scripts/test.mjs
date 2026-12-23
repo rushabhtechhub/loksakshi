@@ -1,0 +1,96 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';import {DatabaseSync} from 'node:sqlite';import worker from '../dist/server/index.js';
+const sqlite=new DatabaseSync(':memory:');for(const m of fs.readdirSync('drizzle').filter(x=>x.endsWith('.sql')).sort())sqlite.exec(fs.readFileSync('drizzle/'+m,'utf8'));
+class DB {prepare(s){let args=[];let st=sqlite.prepare(s);return {bind(...v){args=v;return this},async all(){return {results:st.all(...args)}},async first(){return st.get(...args)||null},async run(){return st.run(...args)}}}async batch(st){return await Promise.all(st.map(s=>s.run()))}}
+const store=new Map();const BUCKET={async put(k,v){store.set(k,v)},async get(k,opt){let v=store.get(k);if(!v)return null;if(opt.range)v=v.slice(opt.range.offset,opt.range.offset+opt.range.length);return {body:v}}};
+const env={DB:new DB(),BUCKET,OWNER_EMAIL:'owner@example.com'};
+const call=async (path,method='GET',body,user='owner@example.com')=>{const headers=user?{'oai-authenticated-user-id':'test','oai-authenticated-user-email':user}:{};let init={method,headers};if(body instanceof FormData)init.body=body;else if(body){headers['Content-Type']='application/json';init.body=JSON.stringify(body)}return worker.fetch(new Request('https://test.example'+path,init),env)};
+let r=await call('/api/public');assert.equal(r.status,200);let publicData=await r.json();assert.equal(Object.values(publicData.groups).flat().length,36);assert.equal(new Set(Object.values(publicData.groups).flat()).size,36);assert.equal(publicData.user.role,'owner');
+const sample={title:'चाचणी बातमी',summary:'सारांश',body:'सविस्तर माहिती',district:'पुणे',category:'स्थानिक',status:'published'};
+r=await call('/api/article','POST',sample,'');assert.equal(r.status,403);
+r=await call('/api/role','POST',{email:'reporter@example.com',role:'reporter'});assert.equal(r.status,200);
+r=await call('/api/article','POST',sample,'reporter@example.com');assert.equal(r.status,200);let article=await r.json();assert.equal(article.status,'draft');
+r=await call('/api/article','POST',{...sample,id:article.id});assert.equal(r.status,200);
+r=await call('/api/public','GET',undefined,'');assert.equal((await r.json()).articles.length,1);
+r=await call('/api/view','POST',{id:article.id},'');assert.equal(r.status,200);
+r=await call('/api/admin');assert.equal((await r.json()).articles[0].views,1);
+const fd=new FormData();fd.set('file',new File(['%PDF-1.7\nTEST PDF'],'test.pdf',{type:'application/pdf'}));r=await call('/api/upload','POST',fd);assert.equal(r.status,201);let pdf=(await r.json()).id;
+r=await call('/api/issue','POST',{title:'चाचणी अंक',district:'पुणे',date:'2026-12-23',pdf});assert.equal(r.status,200);
+r=await call('/api/media/'+pdf,'GET',undefined,'');assert.equal(r.status,200);assert.match(await r.text(),/%PDF/);
+r=await call('/api/settings','POST',{name:'नवीन नाव',tagline:'नवीन',color:'#123456',samples:false});assert.equal(r.status,200);r=await call('/');assert.match(await r.text(),/नवीन नाव/);
+r=await call('/api/ad','POST',{title:'जाहिरात',active:true,url:'https://example.com'});assert.equal(r.status,200);
+r=await call('/api/public','GET',undefined,'');let final=await r.json();assert.equal(final.issues.length,1);assert.equal(final.ads.length,1);assert.equal(final.settings.samples,'0');
+console.log('36 districts; authentication; reporter draft; editor publication; view counter; PDF upload/read; settings; advertising all passed.');
+assert.deepEqual(final.scopes,['महाराष्ट्र','देश','विदेश']);
+r=await call('/api/article','POST',{...sample,title:'देश बातमी',scope:'देश',district:'दिल्ली'});assert.equal(r.status,200);
+r=await call('/api/article','POST',{...sample,title:'विदेश बातमी',scope:'विदेश',district:'जपान'});assert.equal(r.status,200);
+r=await call('/api/article','POST',{...sample,scope:'महाराष्ट्र',district:'दिल्ली'});assert.equal(r.status,400);
+r=await call('/api/public');const d=await r.json();assert.equal(d.articles.filter(a=>a.scope==='देश').length,1);assert.equal(d.articles.filter(a=>a.scope==='विदेश').length,1);
+const imageData=new FormData();imageData.set('file',new File([new Uint8Array([255,216,255,224,0,1,2,3,4,5])],'clip.jpg',{type:'image/jpeg'}));r=await call('/api/upload','POST',imageData);assert.equal(r.status,201);const image=(await r.json()).id;const issue=d.issues[0];r=await call('/api/clip','POST',{issue_id:issue.id,page:1,title:'पूर्ण बातमी',image,x:.1,y:.1,w:.3,h:.3,regions:[{x:.1,y:.1,w:.3,h:.3},{x:.6,y:.1,w:.2,h:.3}]});assert.equal(r.status,200);const clip=(await r.json()).id;
+r=await call('/api/media/'+image,'GET',undefined,'');assert.equal(r.status,404);
+r=await call('/api/clips/publish','POST',{ids:[clip]});assert.equal(r.status,200);r=await call('/api/public','GET',undefined,'');const dd=await r.json();assert.equal(dd.clips.length,1);assert.equal(JSON.parse(dd.clips[0].regions).length,2);
+r=await call('/api/media/'+image+'?download=1','GET',undefined,'');assert.equal(r.status,200);assert.match(r.headers.get('Content-Disposition'),/news-clip.jpg/);
+r=await call('/_pdfjs/pdf.min.mjs','GET',undefined,'');assert.equal(r.status,200);assert.match(r.headers.get('Content-Type'),/javascript/);
+r=await call('/clip/'+clip,'GET',undefined,'');assert.equal(r.status,200);assert.match(await r.text(),/<title>पूर्ण बातमी/);r=await call('/epaper/'+issue.id+'/1','GET',undefined,'');assert.equal(r.status,200);assert.match(await r.text(),/id="detailMain"/);
+r=await call('/api/issue/'+issue.id,'DELETE');assert.equal(r.status,200);r=await call('/api/public');assert.equal((await r.json()).clips.length,0);
+console.log('All three news scopes, grouped hotspots, draft asset protection, clip publication, clip download, PDF.js assets and issue deletion passed.');
+// Both password gates protect server resources, not just the visual interface.
+Object.assign(env,{SITE_PASSWORD_DISABLED:'0',SITE_LOCK_PASSWORD:'unit-site-only',ADMIN_LOCK_PASSWORD:'unit-admin-only',LOCK_SESSION_KEY:'unit-test-signing-key-0123456789'});
+async function locked(path,opts={}){const headers=new Headers({'oai-authenticated-user-id':opts.userId||'test','oai-authenticated-user-email':opts.email||'owner@example.com'});if(opts.anonymous){headers.delete('oai-authenticated-user-id');headers.delete('oai-authenticated-user-email')}if(opts.cookie)headers.set('Cookie',opts.cookie);if(opts.form||opts.json)headers.set('Origin','https://test.example');if(opts.json)headers.set('Content-Type','application/json');return worker.fetch(new Request('https://test.example'+path,{method:opts.form||opts.json?'POST':'GET',headers,body:opts.form?new URLSearchParams(opts.form):opts.json?JSON.stringify(opts.json):undefined}),env)}
+r=await locked('/');assert.match(await r.text(),/पासवर्डने संरक्षित/);
+r=await locked('/api/public');assert.equal(r.status,423);
+r=await locked('/api/media/'+image);assert.equal(r.status,423);
+r=await locked('/unlock',{form:{kind:'site',password:'wrong',next:'/'}});assert.equal(r.status,401);
+r=await locked('/unlock',{form:{kind:'site',password:'unit-site-only',next:'//evil.example'}});assert.equal(r.status,303);assert.equal(r.headers.get('Location'),'/');let siteCookie=r.headers.get('Set-Cookie').split(';')[0];assert.match(r.headers.get('Set-Cookie'),/HttpOnly; Secure; SameSite=Lax/);
+r=await locked('/api/public',{cookie:siteCookie});assert.equal(r.status,200);
+r=await locked('/api/public',{cookie:siteCookie,anonymous:true});assert.equal(r.status,200);
+r=await locked('/api/admin',{cookie:siteCookie});assert.equal(r.status,423);
+r=await locked('/admin',{cookie:siteCookie});assert.match(await r.text(),/स्वतंत्र संपादकीय पासवर्ड/);
+r=await locked('/unlock',{cookie:siteCookie,form:{kind:'admin',email:'owner@example.com',password:'unit-site-only',next:'/admin'}});assert.equal(r.status,401);
+r=await locked('/unlock',{cookie:siteCookie,form:{kind:'admin',email:'unauthorized@example.com',password:'unit-admin-only',next:'/admin'},anonymous:true});assert.equal(r.status,401);
+r=await locked('/unlock',{cookie:siteCookie,form:{kind:'admin',email:'owner@example.com',password:'unit-admin-only',next:'/admin'}});assert.equal(r.status,303);let allCookies=siteCookie+'; '+r.headers.get('Set-Cookie').split(';')[0];
+r=await locked('/api/admin',{cookie:allCookies,anonymous:true});assert.equal(r.status,200);assert.equal((await r.json()).user.email,'owner@example.com');
+r=await locked('/api/public',{cookie:siteCookie.slice(0,-1)+'x'});assert.equal(r.status,423);
+r=await locked('/lock',{cookie:allCookies,form:{}});assert.equal(r.status,303);assert.match(r.headers.get('Set-Cookie'),/Max-Age=0/);
+console.log('Site and admin passwords, signed independent cookies, invalid password, private API access and logout passed.');
+
+const siteNew='unit-site-rotated-2026',adminNew='unit-admin-rotated-2026';
+const rotate=(kind,password,current='unit-admin-only',cookie=allCookies)=>locked('/api/password',{cookie,json:{kind,password,confirm:password,current}});
+r=await rotate('site',siteNew,'wrong-admin');assert.equal(r.status,403);
+r=await rotate('site','too-short');assert.equal(r.status,400);
+r=await rotate('site','unit-admin-only');assert.equal(r.status,400);
+r=await rotate('site',siteNew);assert.equal(r.status,200);
+const saved=sqlite.prepare("SELECT * FROM password_locks WHERE kind='site'").get();assert.equal(saved.salt.length,32);assert.equal(saved.digest.length,64);assert.ok(!JSON.stringify(saved).includes(siteNew));
+r=await locked('/api/public',{cookie:siteCookie});assert.equal(r.status,423);
+r=await locked('/unlock',{form:{kind:'site',password:'unit-site-only',next:'/'}});assert.equal(r.status,401);
+r=await locked('/unlock',{form:{kind:'site',password:siteNew,next:'/'}});assert.equal(r.status,303);const newSiteCookie=r.headers.get('Set-Cookie').split(';')[0];
+const stillAdmin=allCookies.split('; ')[1],renewedCookies=newSiteCookie+'; '+stillAdmin;
+r=await rotate('admin',adminNew,'unit-admin-only',renewedCookies);assert.equal(r.status,200);
+r=await locked('/api/admin',{cookie:renewedCookies});assert.equal(r.status,423);
+r=await locked('/unlock',{cookie:newSiteCookie,form:{kind:'admin',email:'owner@example.com',password:'unit-admin-only',next:'/admin'}});assert.equal(r.status,401);
+r=await locked('/unlock',{cookie:newSiteCookie,form:{kind:'admin',email:'owner@example.com',password:adminNew,next:'/admin'}});assert.equal(r.status,303);
+r=await locked('/api/public',{cookie:newSiteCookie});assert.equal(r.status,200);assert.ok(!(await r.text()).includes(saved.digest));
+console.log('Password self-service: separate passwords, confirmation, salted digests, old sessions revoked and old passwords rejected passed.');
+
+// Public host callers without ChatGPT identity can unlock both gates, but repeated failures are throttled.
+await sqlite.prepare('DELETE FROM login_attempts').run();
+for(let i=0;i<8;i++){r=await locked('/unlock',{anonymous:true,form:{kind:'site',password:'bad',next:'/'}});assert.equal(r.status,401)}
+r=await locked('/unlock',{anonymous:true,form:{kind:'site',password:siteNew,next:'/'}});assert.equal(r.status,429);
+await sqlite.prepare('DELETE FROM login_attempts').run();
+r=await locked('/unlock',{anonymous:true,form:{kind:'site',password:siteNew,next:'/'}});assert.equal(r.status,303);let publicCookie=r.headers.get('Set-Cookie').split(';')[0];
+r=await locked('/unlock',{anonymous:true,cookie:publicCookie,form:{kind:'admin',email:'owner@example.com',password:adminNew,next:'/admin'}});assert.equal(r.status,303);
+publicCookie+='; '+r.headers.get('Set-Cookie').split(';')[0];
+r=await locked('/api/admin',{cookie:publicCookie,anonymous:true});assert.equal(r.status,200);assert.equal((await r.json()).user.role,'owner');
+delete env.SITE_LOCK_PASSWORD;env.REQUIRE_PASSWORDS='1';r=await locked('/api/public',{anonymous:true});assert.equal(r.status,503);
+console.log('ChatGPT-free login, anonymous admin authorization, brute-force throttling and fail-closed missing security configuration passed.');
+// Website can open without a password while protected admin routes remain locked.
+env.SITE_LOCK_PASSWORD='unit-site-only';delete env.SITE_PASSWORD_DISABLED;
+r=await locked('/api/public',{anonymous:true});assert.equal(r.status,200);
+r=await locked('/api/admin',{anonymous:true});assert.equal(r.status,423);
+r=await locked('/admin',{anonymous:true});assert.match(await r.text(),/Admin ई-मेल/);
+const form=new URLSearchParams({kind:'admin',email:'owner@example.com',password:adminNew,next:'/admin'});
+const originNull=(site)=>worker.fetch(new Request('https://test.example/unlock',{method:'POST',headers:{'Origin':'null','Sec-Fetch-Site':site,'Sec-Fetch-Mode':'navigate','Sec-Fetch-Dest':'document'},body:form}),env);
+r=await originNull('cross-site');assert.equal(r.status,403);
+r=await originNull('same-origin');assert.equal(r.status,303);const adminOnlyCookie=r.headers.get('Set-Cookie').split(';')[0];
+r=await locked('/api/admin',{anonymous:true,cookie:adminOnlyCookie});assert.equal(r.status,200);assert.equal((await r.json()).siteLockEnabled,false);
+r=await locked('/api/media/'+image,{anonymous:true});assert.equal(r.status,404);
+console.log('Public homepage with locked admin, orphaned PDF/assets protected, and same-origin form fix passed.');

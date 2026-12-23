@@ -1,0 +1,1 @@
+<?php get_header();?><main id="content" class="wrap main"><?php while(have_posts()):the_post();?><article <?php post_class('article');?>><h1><?php the_title();?></h1><div class="article-content"><?php the_content();wp_link_pages();?></div></article><?php endwhile;?></main><?php get_footer();?>

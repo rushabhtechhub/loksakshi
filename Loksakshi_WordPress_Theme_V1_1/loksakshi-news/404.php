@@ -1,0 +1,1 @@
+<?php get_header();?><main id="content" class="wrap main"><div class="empty"><h1>पान सापडले नाही</h1><p>तुम्ही शोधत असलेले पान उपलब्ध नाही.</p><a class="button" href="<?php echo esc_url(home_url('/'));?>">मुख्यपृष्ठ</a></div></main><?php get_footer();?>
